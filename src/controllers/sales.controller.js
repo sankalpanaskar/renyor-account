@@ -1,4 +1,10 @@
 const sales = require('../services/sales.service');
+const SettingsService = require('../services/settings.service');
+
+const getRequestFinancialYearId = (req) =>
+  req.body?.financial_year_id ||
+  req.query?.financial_year_id ||
+  req.headers?.['x-financial-year-id'];
 
 const buildCustomerUploadPath = (tenant_id, file) => {
   if (!file?.filename) {
@@ -242,7 +248,10 @@ exports.createItem = async (req, res) => {
     );
 
     const items = await sales.createItem(
-      req.body,   // no parsing here
+      {
+        ...req.body,
+        financial_year_id: getRequestFinancialYearId(req)
+      },   // no parsing here
       tenant_id,
       user_id,
       item_image
@@ -264,7 +273,10 @@ exports.updateItem = async (req, res) => {
     );
 
     const items = await sales.updateItem(
-      req.body,
+      {
+        ...req.body,
+        financial_year_id: getRequestFinancialYearId(req)
+      },
       tenant_id,
       user_id,
       item_image
@@ -280,8 +292,9 @@ exports.fetchItems = async (req, res) => {
   try {
     const tenant_id = req.user.tenant_id;
     const { module_id, id } = req.query;
+    const financial_year_id = getRequestFinancialYearId(req);
 
-    const items = await sales.fetchItems(tenant_id, id, module_id);
+    const items = await sales.fetchItems(tenant_id, id, module_id, financial_year_id);
     return res.success(200, "Items fetched successfully", items);
   } catch (err) {
     return res.error(500, err.message || "Failed to fetch items");
@@ -553,7 +566,10 @@ exports.createInvoice = async (req, res) => {
     );
 
     const invoice = await sales.createInvoice(
-      req.body,
+      {
+        ...req.body,
+        financial_year_id: getRequestFinancialYearId(req)
+      },
       tenant_id,
       user_id,
       invoice_attachment
@@ -590,7 +606,10 @@ exports.createQuotation = async (req, res) => {
     );
 
     const quotation = await sales.createQuotation(
-      req.body,
+      {
+        ...req.body,
+        financial_year_id: getRequestFinancialYearId(req)
+      },
       tenant_id,
       user_id,
       quotation_attachment
@@ -627,7 +646,10 @@ exports.createSalesOrder = async (req, res) => {
     );
 
     const salesOrder = await sales.createSalesOrder(
-      req.body,
+      {
+        ...req.body,
+        financial_year_id: getRequestFinancialYearId(req)
+      },
       tenant_id,
       user_id,
       sales_order_attachment
@@ -660,7 +682,10 @@ exports.createPurchaseInvoice = async (req, res) => {
     const user_id = req.user.userId;
 
     const purchaseInvoice = await sales.createPurchaseInvoice(
-      req.body,
+      {
+        ...req.body,
+        financial_year_id: getRequestFinancialYearId(req)
+      },
       tenant_id,
       user_id
     );
@@ -691,7 +716,10 @@ exports.updatePurchaseInvoice = async (req, res) => {
     const user_id = req.user.userId;
 
     const purchaseInvoice = await sales.updatePurchaseInvoice(
-      req.body,
+      {
+        ...req.body,
+        financial_year_id: getRequestFinancialYearId(req)
+      },
       tenant_id,
       user_id
     );
@@ -720,8 +748,9 @@ exports.fetchInvoice = async (req, res) => {
   try {
     const tenant_id = req.user.tenant_id;
     const { id, module_id } = req.query;
+    const financial_year_id = getRequestFinancialYearId(req);
 
-    const invoices = await sales.fetchInvoice(tenant_id, id, module_id);
+    const invoices = await sales.fetchInvoice(tenant_id, id, module_id, financial_year_id);
 
     return res.success(
       200,
@@ -740,8 +769,9 @@ exports.fetchQuotation = async (req, res) => {
   try {
     const tenant_id = req.user.tenant_id;
     const { id, module_id } = req.query;
+    const financial_year_id = getRequestFinancialYearId(req);
 
-    const quotations = await sales.fetchQuotation(tenant_id, id, module_id);
+    const quotations = await sales.fetchQuotation(tenant_id, id, module_id, financial_year_id);
 
     return res.success(
       200,
@@ -760,8 +790,9 @@ exports.fetchSalesOrder = async (req, res) => {
   try {
     const tenant_id = req.user.tenant_id;
     const { id, module_id } = req.query;
+    const financial_year_id = getRequestFinancialYearId(req);
 
-    const salesOrders = await sales.fetchSalesOrder(tenant_id, id, module_id);
+    const salesOrders = await sales.fetchSalesOrder(tenant_id, id, module_id, financial_year_id);
 
     return res.success(
       200,
@@ -780,8 +811,9 @@ exports.fetchPurchaseInvoice = async (req, res) => {
   try {
     const tenant_id = req.user.tenant_id;
     const { id, module_id } = req.query;
+    const financial_year_id = getRequestFinancialYearId(req);
 
-    const purchaseInvoices = await sales.fetchPurchaseInvoice(tenant_id, id, module_id);
+    const purchaseInvoices = await sales.fetchPurchaseInvoice(tenant_id, id, module_id, financial_year_id);
 
     return res.success(
       200,
@@ -820,7 +852,14 @@ exports.documentNumberSettings = async (req, res) => {
     const user_id = req.user.userId;
     
     console.log(req.body);
-    const taxRate = await sales.documentNumberSettings(req.body,tenant_id,user_id);
+    const taxRate = await SettingsService.createDocumentNumberSettings(
+      {
+        ...req.body,
+        financial_year_id: getRequestFinancialYearId(req)
+      },
+      tenant_id,
+      user_id
+    );
 
     return res.success(
       200,
@@ -846,7 +885,11 @@ exports.fetchDocumentNumberSettings = async (req, res) => {
       return res.status(400).json({ message: "document_type is required" });
     }
     const tenant_id = req.user.tenant_id;
-    const documents = await sales.fetchDocumentNumberSettings(tenant_id, document_type);
+    const documents = await SettingsService.fetchDocumentNumberSettings(
+      tenant_id,
+      document_type,
+      getRequestFinancialYearId(req)
+    );
 
     return res.success(
       200,

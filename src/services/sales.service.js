@@ -33,6 +33,13 @@ const formatDateForDb = (dateValue) => {
     return null;
   }
 
+  if (dateValue instanceof Date) {
+    const year = dateValue.getFullYear();
+    const month = String(dateValue.getMonth() + 1).padStart(2, "0");
+    const day = String(dateValue.getDate()).padStart(2, "0");
+    return `${year}-${month}-${day}`;
+  }
+
   const value = String(dateValue).trim();
 
   if (!value) {
@@ -51,6 +58,59 @@ const formatDateForDb = (dateValue) => {
   }
 
   return value;
+};
+
+const getSelectedFinancialYearId = (data = {}) =>
+  normalizeFormValue(data?.financial_year_id ?? data?.financialYearId);
+
+const isEmptyValue = (value) =>
+  value === undefined || value === null || value === "";
+
+const ensureFinancialYear = async (
+  connection,
+  tenant_id,
+  financial_year_id,
+  transactionDate = null,
+  dateFieldName = "transaction_date"
+) => {
+  const financialYearId = normalizeFormValue(financial_year_id);
+
+  if (isEmptyValue(financialYearId)) {
+    throw new Error("financial_year_id is required");
+  }
+
+  const [rows] = await connection.query(
+    `SELECT id, start_date, end_date, is_closed
+     FROM financial_years
+     WHERE id = ?
+       AND tenant_id = ?
+       AND status = 1
+     LIMIT 1`,
+    [financialYearId, tenant_id]
+  );
+
+  if (!rows.length) {
+    throw new Error("Financial year not found");
+  }
+
+  const financialYear = rows[0];
+
+  if (Number(financialYear.is_closed) === 1) {
+    throw new Error("Financial year is closed");
+  }
+
+  const dbDate = formatDateForDb(transactionDate);
+
+  if (dbDate) {
+    const startDate = formatDateForDb(financialYear.start_date);
+    const endDate = formatDateForDb(financialYear.end_date);
+
+    if (dbDate < startDate || dbDate > endDate) {
+      throw new Error(`${dateFieldName} must be within selected financial year`);
+    }
+  }
+
+  return financialYear;
 };
 
 const parseCustomFieldForUpdate = (custom_field) => {
@@ -323,6 +383,7 @@ exports.createInvoice = async (
       customer_state,
       total,
       adjustment_value,
+      financial_year_id,
       custom_field,
       module_id,
       items
@@ -357,6 +418,16 @@ exports.createInvoice = async (
     if (!invoice_date) {
       throw new Error("invoice_date is required");
     }
+
+    const selectedFinancialYearId =
+      getSelectedFinancialYearId({ financial_year_id });
+    const financialYear = await ensureFinancialYear(
+      connection,
+      tenant_id,
+      selectedFinancialYearId,
+      invoice_date,
+      "invoice_date"
+    );
 
     const normalizedDocumentType = String(
       normalizeFormValue(document_type) || "invoice"
@@ -407,6 +478,7 @@ exports.createInvoice = async (
       "adjustment_value",
       "invoice_attachment",
       "tenant_id",
+      "financial_year_id",
       "user_id"
     ];
 
@@ -432,6 +504,7 @@ exports.createInvoice = async (
       adjustment_value ?? 0,
       uploaded_invoice_attachment ?? null,
       tenant_id,
+      financialYear.id,
       user_id
     ];
 
@@ -608,13 +681,15 @@ exports.createInvoice = async (
         FROM stock_batches
         WHERE item_id = ?
           AND tenant_id = ?
+          AND financial_year_id = ?
           AND remaining_quantity > 0
         ORDER BY batch_date ASC, id ASC
         FOR UPDATE
         `,
         [
           itemId,
-          tenant_id
+          tenant_id,
+          financialYear.id
         ]
       );
 
@@ -830,9 +905,10 @@ exports.createInvoice = async (
           total_cost,
           movement_date,
           tenant_id,
+          financial_year_id,
           user_id
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `,
         [
           itemId,
@@ -843,6 +919,7 @@ exports.createInvoice = async (
           -totalCogs,
           formatDateForDb(invoice_date),
           tenant_id,
+          financialYear.id,
           user_id
         ]
       );
@@ -891,11 +968,13 @@ exports.createInvoice = async (
         UPDATE document_number_settings
         SET current_number = ?
         WHERE tenant_id = ?
+          AND financial_year_id = ?
           AND document_type = ?
         `,
         [
           nextCurrentNumber,
           tenant_id,
+          financialYear.id,
           normalizedDocumentType
         ]
       );
@@ -1005,6 +1084,7 @@ exports.createQuotation = async (data, tenant_id, user_id, uploaded_quotation_at
       customer_state,
       total,
       adjustment_value,
+      financial_year_id,
       custom_field,
       module_id,
       items
@@ -1019,6 +1099,16 @@ exports.createQuotation = async (data, tenant_id, user_id, uploaded_quotation_at
     if (!quotation_no) {
       throw new Error("quotation_no is required");
     }
+
+    const selectedFinancialYearId =
+      getSelectedFinancialYearId({ financial_year_id });
+    const financialYear = await ensureFinancialYear(
+      connection,
+      tenant_id,
+      selectedFinancialYearId,
+      quotation_date,
+      "quotation_date"
+    );
 
     const normalizedDocumentType = String(normalizeFormValue(document_type) || 'quotation')
       .toLowerCase()
@@ -1056,6 +1146,7 @@ exports.createQuotation = async (data, tenant_id, user_id, uploaded_quotation_at
       "adjustment_value",
       "quotation_attachment",
       "tenant_id",
+      "financial_year_id",
       "user_id"
     ];
 
@@ -1082,6 +1173,7 @@ exports.createQuotation = async (data, tenant_id, user_id, uploaded_quotation_at
       adjustment_value ?? 0,
       uploaded_quotation_attachment ?? null,
       tenant_id,
+      financialYear.id,
       user_id
     ];
 
@@ -1135,8 +1227,8 @@ exports.createQuotation = async (data, tenant_id, user_id, uploaded_quotation_at
     const [settingsResult] = await connection.query(
       `UPDATE document_number_settings
        SET current_number = ?
-       WHERE tenant_id = ? AND document_type = ?`,
-      [nextCurrentNumber, tenant_id, normalizedDocumentType]
+       WHERE tenant_id = ? AND financial_year_id = ? AND document_type = ?`,
+      [nextCurrentNumber, tenant_id, financialYear.id, normalizedDocumentType]
     );
 
     if (settingsResult.affectedRows === 0) {
@@ -1197,6 +1289,7 @@ exports.createSalesOrder = async (data, tenant_id, user_id, uploaded_sales_order
       customer_state,
       adjustment_value,
       total,
+      financial_year_id,
       custom_field,
       module_id,
       items
@@ -1211,6 +1304,16 @@ exports.createSalesOrder = async (data, tenant_id, user_id, uploaded_sales_order
     if (!sales_order_no) {
       throw new Error("sales_order_no is required");
     }
+
+    const selectedFinancialYearId =
+      getSelectedFinancialYearId({ financial_year_id });
+    const financialYear = await ensureFinancialYear(
+      connection,
+      tenant_id,
+      selectedFinancialYearId,
+      sales_order_date,
+      "sales_order_date"
+    );
 
     const normalizedDocumentType = String(normalizeFormValue(document_type) || 'Sales Order')
       .toLowerCase()
@@ -1249,6 +1352,7 @@ exports.createSalesOrder = async (data, tenant_id, user_id, uploaded_sales_order
       "total",
       "sales_order_attachment",
       "tenant_id",
+      "financial_year_id",
       "user_id"
     ];
 
@@ -1276,6 +1380,7 @@ exports.createSalesOrder = async (data, tenant_id, user_id, uploaded_sales_order
       total ?? 0,
       uploaded_sales_order_attachment ?? null,
       tenant_id,
+      financialYear.id,
       user_id
     ];
 
@@ -1328,8 +1433,8 @@ exports.createSalesOrder = async (data, tenant_id, user_id, uploaded_sales_order
     const [settingsResult] = await connection.query(
       `UPDATE document_number_settings
        SET current_number = ?
-       WHERE tenant_id = ? AND document_type = ?`,
-      [nextCurrentNumber, tenant_id, normalizedDocumentType]
+       WHERE tenant_id = ? AND financial_year_id = ? AND document_type = ?`,
+      [nextCurrentNumber, tenant_id, financialYear.id, normalizedDocumentType]
     );
 
     if (settingsResult.affectedRows === 0) {
@@ -1360,13 +1465,19 @@ exports.createSalesOrder = async (data, tenant_id, user_id, uploaded_sales_order
   }
 };
 
-exports.fetchInvoice = async (tenant_id, invoice_id = null, module_id = null) => {
+exports.fetchInvoice = async (tenant_id, invoice_id = null, module_id = null, financial_year_id = null) => {
   const masterParams = [tenant_id];
   let masterWhereClause = "WHERE im.tenant_id = ?";
+  const selectedFinancialYearId = normalizeFormValue(financial_year_id);
 
   if (invoice_id !== undefined && invoice_id !== null && invoice_id !== "") {
     masterWhereClause += " AND im.id = ?";
     masterParams.push(invoice_id);
+  }
+
+  if (!isEmptyValue(selectedFinancialYearId)) {
+    masterWhereClause += " AND im.financial_year_id = ?";
+    masterParams.push(selectedFinancialYearId);
   }
 
   const [masterRows] = await db.query(
@@ -1497,13 +1608,19 @@ exports.fetchInvoice = async (tenant_id, invoice_id = null, module_id = null) =>
   return invoice_id ? invoicesWithCustomFields[0] : invoicesWithCustomFields;
 };
 
-exports.fetchQuotation = async (tenant_id, quotation_id = null, module_id = null) => {
+exports.fetchQuotation = async (tenant_id, quotation_id = null, module_id = null, financial_year_id = null) => {
   const masterParams = [tenant_id];
   let masterWhereClause = "WHERE qm.tenant_id = ?";
+  const selectedFinancialYearId = normalizeFormValue(financial_year_id);
 
   if (quotation_id !== undefined && quotation_id !== null && quotation_id !== "") {
     masterWhereClause += " AND qm.id = ?";
     masterParams.push(quotation_id);
+  }
+
+  if (!isEmptyValue(selectedFinancialYearId)) {
+    masterWhereClause += " AND qm.financial_year_id = ?";
+    masterParams.push(selectedFinancialYearId);
   }
 
   const [masterRows] = await db.query(
@@ -1634,13 +1751,19 @@ exports.fetchQuotation = async (tenant_id, quotation_id = null, module_id = null
   return quotation_id ? quotationsWithCustomFields[0] : quotationsWithCustomFields;
 };
 
-exports.fetchSalesOrder = async (tenant_id, sales_order_id = null, module_id = null) => {
+exports.fetchSalesOrder = async (tenant_id, sales_order_id = null, module_id = null, financial_year_id = null) => {
   const masterParams = [tenant_id];
   let masterWhereClause = "WHERE som.tenant_id = ?";
+  const selectedFinancialYearId = normalizeFormValue(financial_year_id);
 
   if (sales_order_id !== undefined && sales_order_id !== null && sales_order_id !== "") {
     masterWhereClause += " AND som.id = ?";
     masterParams.push(sales_order_id);
+  }
+
+  if (!isEmptyValue(selectedFinancialYearId)) {
+    masterWhereClause += " AND som.financial_year_id = ?";
+    masterParams.push(selectedFinancialYearId);
   }
 
   const [masterRows] = await db.query(
@@ -1771,9 +1894,10 @@ exports.fetchSalesOrder = async (tenant_id, sales_order_id = null, module_id = n
   return sales_order_id ? salesOrdersWithCustomFields[0] : salesOrdersWithCustomFields;
 };
 
-exports.fetchPurchaseInvoice = async (tenant_id, purchase_invoice_id = null, module_id = null) => {
+exports.fetchPurchaseInvoice = async (tenant_id, purchase_invoice_id = null, module_id = null, financial_year_id = null) => {
   const masterParams = [tenant_id];
   let masterWhereClause = "WHERE pim.tenant_id = ?";
+  const selectedFinancialYearId = normalizeFormValue(financial_year_id);
 
   if (
     purchase_invoice_id !== undefined &&
@@ -1782,6 +1906,11 @@ exports.fetchPurchaseInvoice = async (tenant_id, purchase_invoice_id = null, mod
   ) {
     masterWhereClause += " AND pim.id = ?";
     masterParams.push(purchase_invoice_id);
+  }
+
+  if (!isEmptyValue(selectedFinancialYearId)) {
+    masterWhereClause += " AND pim.financial_year_id = ?";
+    masterParams.push(selectedFinancialYearId);
   }
 
   const [masterRows] = await db.query(
@@ -2880,6 +3009,7 @@ exports.createItem = async (
       enable_sales_information,
       enable_purchase_information,
       item_image: body_item_image,
+      financial_year_id,
       custom_field,
       module_id
     } = data || {};
@@ -2958,6 +3088,18 @@ exports.createItem = async (
     if (quantity > 0 && unitCost <= 0) {
       throw new Error('unit_cost is required for opening stock');
     }
+
+    const selectedFinancialYearId =
+      getSelectedFinancialYearId({ financial_year_id });
+    const openingStockFinancialYear = quantity > 0 && stockValue > 0
+      ? await ensureFinancialYear(
+          connection,
+          tenant_id,
+          selectedFinancialYearId,
+          null,
+          "opening_stock_date"
+        )
+      : null;
 
     const normalizedData = {
       type: emptyToNull(type),
@@ -3075,9 +3217,10 @@ exports.createItem = async (
           unit_cost,
           total_cost,
           batch_date,
-          tenant_id
+          tenant_id,
+          financial_year_id
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, NOW(), ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, NOW(), ?, ?)
         `,
         [
           recordId,
@@ -3087,7 +3230,8 @@ exports.createItem = async (
           quantity,
           unitCost,
           stockValue,
-          tenant_id
+          tenant_id,
+          openingStockFinancialYear.id
         ]
       );
     }
@@ -3178,6 +3322,7 @@ exports.updateItem = async (
       enable_sales_information,
       enable_purchase_information,
       item_image: body_item_image,
+      financial_year_id,
       custom_field,
       module_id
     } = data || {};
@@ -3343,15 +3488,42 @@ exports.updateItem = async (
         throw new Error('unit_cost is required for opening stock');
       }
 
+      const selectedFinancialYearId =
+        getSelectedFinancialYearId({ financial_year_id });
+      const shouldValidateOpeningStockFinancialYear =
+        !isEmptyValue(selectedFinancialYearId) ||
+        (quantity > 0 && stockValue > 0);
+      const openingStockFinancialYear = shouldValidateOpeningStockFinancialYear
+        ? await ensureFinancialYear(
+            connection,
+            tenant_id,
+            selectedFinancialYearId,
+            null,
+            "opening_stock_date"
+          )
+        : null;
+
       addUpdate('current_quantity', quantity, true);
       addUpdate('current_stock_value', stockValue, true);
 
       if (quantity > 0 && stockValue > 0) {
+        const stockConditions = [
+          'item_id = ?',
+          'tenant_id = ?',
+          "source_type = 'OPENING'"
+        ];
+        const stockParams = [itemId, tenant_id];
+
+        if (openingStockFinancialYear?.id) {
+          stockConditions.push('financial_year_id = ?');
+          stockParams.push(openingStockFinancialYear.id);
+        }
+
         const [stockRows] = await connection.query(
           `SELECT id FROM stock_batches
-           WHERE item_id = ? AND tenant_id = ? AND source_type = 'OPENING'
+           WHERE ${stockConditions.join(' AND ')}
            LIMIT 1`,
-          [itemId, tenant_id]
+          stockParams
         );
 
         if (stockRows.length) {
@@ -3361,9 +3533,18 @@ exports.updateItem = async (
                  remaining_quantity = ?,
                  unit_cost = ?,
                  total_cost = ?,
+                 financial_year_id = ?,
                  batch_date = NOW()
              WHERE id = ? AND tenant_id = ?`,
-            [quantity, quantity, unitCost, stockValue, stockRows[0].id, tenant_id]
+            [
+              quantity,
+              quantity,
+              unitCost,
+              stockValue,
+              openingStockFinancialYear.id,
+              stockRows[0].id,
+              tenant_id
+            ]
           );
         } else {
           await connection.query(
@@ -3376,8 +3557,9 @@ exports.updateItem = async (
               unit_cost,
               total_cost,
               batch_date,
-              tenant_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, NOW(), ?)`,
+              tenant_id,
+              financial_year_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, NOW(), ?, ?)`,
             [
               itemId,
               'OPENING',
@@ -3386,15 +3568,28 @@ exports.updateItem = async (
               quantity,
               unitCost,
               stockValue,
-              tenant_id
+              tenant_id,
+              openingStockFinancialYear.id
             ]
           );
         }
       } else {
+        const deleteConditions = [
+          'item_id = ?',
+          'tenant_id = ?',
+          "source_type = 'OPENING'"
+        ];
+        const deleteParams = [itemId, tenant_id];
+
+        if (openingStockFinancialYear?.id) {
+          deleteConditions.push('financial_year_id = ?');
+          deleteParams.push(openingStockFinancialYear.id);
+        }
+
         await connection.query(
           `DELETE FROM stock_batches
-           WHERE item_id = ? AND tenant_id = ? AND source_type = 'OPENING'`,
-          [itemId, tenant_id]
+           WHERE ${deleteConditions.join(' AND ')}`,
+          deleteParams
         );
       }
     }
@@ -3502,6 +3697,7 @@ exports.createPurchaseInvoice = async (
       adjustment_label,
       adjustment_value,
       total,
+      financial_year_id,
       custom_field,
       module_id,
       items: purchaseItems
@@ -3556,6 +3752,16 @@ exports.createPurchaseInvoice = async (
       throw new Error('invoice_date is required');
     }
 
+    const selectedFinancialYearId =
+      getSelectedFinancialYearId({ financial_year_id });
+    const financialYear = await ensureFinancialYear(
+      connection,
+      tenant_id,
+      selectedFinancialYearId,
+      purchaseInvoiceDate,
+      "invoice_date"
+    );
+
     if (!items.length) {
       throw new Error('At least one purchase item is required');
     }
@@ -3570,8 +3776,13 @@ exports.createPurchaseInvoice = async (
     }
 
     const [duplicateInvoice] = await connection.query(
-      `SELECT id FROM purchase_invoice_master WHERE invoice_no = ? AND tenant_id = ? LIMIT 1`,
-      [purchaseInvoiceNo, tenant_id]
+      `SELECT id
+       FROM purchase_invoice_master
+       WHERE invoice_no = ?
+         AND tenant_id = ?
+         AND financial_year_id = ?
+       LIMIT 1`,
+      [purchaseInvoiceNo, tenant_id, financialYear.id]
     );
 
     if (duplicateInvoice.length > 0) {
@@ -3631,6 +3842,7 @@ exports.createPurchaseInvoice = async (
       'adjustment_value',
       'total',
       'tenant_id',
+      'financial_year_id',
       'user_id'
     ];
 
@@ -3660,6 +3872,7 @@ exports.createPurchaseInvoice = async (
       toNumber(adjustment_value, 'adjustment_value'),
       toNumber(total, 'total'),
       tenant_id,
+      financialYear.id,
       user_id
     ];
 
@@ -3720,8 +3933,9 @@ exports.createPurchaseInvoice = async (
           unit_cost,
           total_cost,
           batch_date,
-          tenant_id
-        ) VALUES (?, 'PURCHASE_INVOICE', ?, ?, ?, ?, ?, ?, ?)`,
+          tenant_id,
+          financial_year_id
+        ) VALUES (?, 'PURCHASE_INVOICE', ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           itemId,
           invoiceId,
@@ -3730,7 +3944,8 @@ exports.createPurchaseInvoice = async (
           rate,
           amount,
           purchaseInvoiceDate,
-          tenant_id
+          tenant_id,
+          financialYear.id
         ]
       );
 
@@ -3757,8 +3972,9 @@ exports.createPurchaseInvoice = async (
           unit_cost,
           total_cost,
           movement_date,
-          tenant_id
-        ) VALUES (?, 'PURCHASE_INVOICE', ?, ?, ?, ?, ?, ?)`,
+          tenant_id,
+          financial_year_id
+        ) VALUES (?, 'PURCHASE_INVOICE', ?, ?, ?, ?, ?, ?, ?)`,
         [
           itemId,
           invoiceId,
@@ -3766,7 +3982,8 @@ exports.createPurchaseInvoice = async (
           rate,
           amount,
           purchaseInvoiceDate,
-          tenant_id
+          tenant_id,
+          financialYear.id
         ]
       );
     }
@@ -3855,6 +4072,7 @@ exports.updatePurchaseInvoice = async (
       adjustment_label,
       adjustment_value,
       total,
+      financial_year_id,
       custom_field,
       module_id,
       items: purchaseItems
@@ -3919,7 +4137,7 @@ exports.updatePurchaseInvoice = async (
     }
 
     const [existingInvoiceRows] = await connection.query(
-      `SELECT id
+      `SELECT id, financial_year_id
        FROM purchase_invoice_master
        WHERE id = ? AND tenant_id = ?
        FOR UPDATE`,
@@ -3929,6 +4147,16 @@ exports.updatePurchaseInvoice = async (
     if (!existingInvoiceRows.length) {
       throw new Error('Purchase invoice not found');
     }
+
+    const selectedFinancialYearId = getSelectedFinancialYearId({ financial_year_id }) ||
+      existingInvoiceRows[0].financial_year_id;
+    const financialYear = await ensureFinancialYear(
+      connection,
+      tenant_id,
+      selectedFinancialYearId,
+      purchaseInvoiceDate,
+      "invoice_date"
+    );
 
     const [vendorRows] = await connection.query(
       `SELECT id FROM vendor_master WHERE id = ? AND tenant_id = ? LIMIT 1`,
@@ -3944,9 +4172,10 @@ exports.updatePurchaseInvoice = async (
        FROM purchase_invoice_master
        WHERE invoice_no = ?
          AND tenant_id = ?
+         AND financial_year_id = ?
          AND id <> ?
        LIMIT 1`,
-      [purchaseInvoiceNo, tenant_id, invoiceId]
+      [purchaseInvoiceNo, tenant_id, financialYear.id, invoiceId]
     );
 
     if (duplicateInvoice.length > 0) {
@@ -4052,6 +4281,7 @@ exports.updatePurchaseInvoice = async (
            adjustment_label = ?,
            adjustment_value = ?,
            total = ?,
+           financial_year_id = ?,
            user_id = ?
        WHERE id = ? AND tenant_id = ?`,
       [
@@ -4079,6 +4309,7 @@ exports.updatePurchaseInvoice = async (
         normalizeFormValue(adjustment_label) ?? null,
         toNumber(adjustment_value, 'adjustment_value'),
         toNumber(total, 'total'),
+        financialYear.id,
         user_id,
         invoiceId,
         tenant_id
@@ -4134,8 +4365,9 @@ exports.updatePurchaseInvoice = async (
           unit_cost,
           total_cost,
           batch_date,
-          tenant_id
-        ) VALUES (?, 'PURCHASE_INVOICE', ?, ?, ?, ?, ?, ?, ?)`,
+          tenant_id,
+          financial_year_id
+        ) VALUES (?, 'PURCHASE_INVOICE', ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           itemId,
           invoiceId,
@@ -4144,7 +4376,8 @@ exports.updatePurchaseInvoice = async (
           rate,
           amount,
           purchaseInvoiceDate,
-          tenant_id
+          tenant_id,
+          financialYear.id
         ]
       );
 
@@ -4170,8 +4403,9 @@ exports.updatePurchaseInvoice = async (
           unit_cost,
           total_cost,
           movement_date,
-          tenant_id
-        ) VALUES (?, 'PURCHASE_INVOICE', ?, ?, ?, ?, ?, ?)`,
+          tenant_id,
+          financial_year_id
+        ) VALUES (?, 'PURCHASE_INVOICE', ?, ?, ?, ?, ?, ?, ?)`,
         [
           itemId,
           invoiceId,
@@ -4179,7 +4413,8 @@ exports.updatePurchaseInvoice = async (
           rate,
           amount,
           purchaseInvoiceDate,
-          tenant_id
+          tenant_id,
+          financialYear.id
         ]
       );
     }
@@ -4228,9 +4463,47 @@ exports.updatePurchaseInvoice = async (
   }
 };
 
-exports.fetchItems = async (tenant_id, item_id = null, module_id) => {
+exports.fetchItems = async (tenant_id, item_id = null, module_id, financial_year_id = null) => {
   const conditions = ['i.tenant_id = ?'];
-  const params = [tenant_id, tenant_id, tenant_id, tenant_id];
+  const selectedFinancialYearId = normalizeFormValue(financial_year_id);
+  const hasFinancialYearFilter = !isEmptyValue(selectedFinancialYearId);
+  const unitCostFinancialYearClause = hasFinancialYearFilter
+    ? 'AND sb.financial_year_id = ?'
+    : '';
+  const openingFinancialYearClause = hasFinancialYearFilter
+    ? 'AND financial_year_id = ?'
+    : '';
+  const purchaseFinancialYearClause = hasFinancialYearFilter
+    ? 'AND pim.financial_year_id = ?'
+    : '';
+  const salesFinancialYearClause = hasFinancialYearFilter
+    ? 'AND im.financial_year_id = ?'
+    : '';
+  const params = [];
+
+  if (hasFinancialYearFilter) {
+    params.push(selectedFinancialYearId);
+  }
+
+  params.push(tenant_id);
+
+  if (hasFinancialYearFilter) {
+    params.push(selectedFinancialYearId);
+  }
+
+  params.push(tenant_id);
+
+  if (hasFinancialYearFilter) {
+    params.push(selectedFinancialYearId);
+  }
+
+  params.push(tenant_id);
+
+  if (hasFinancialYearFilter) {
+    params.push(selectedFinancialYearId);
+  }
+
+  params.push(tenant_id);
 
   if (item_id) {
     conditions.push('i.id = ?');
@@ -4246,6 +4519,7 @@ exports.fetchItems = async (tenant_id, item_id = null, module_id) => {
           WHERE sb.item_id = i.id
             AND sb.tenant_id = i.tenant_id
             AND sb.source_type = 'OPENING'
+            ${unitCostFinancialYearClause}
           ORDER BY sb.id ASC
           LIMIT 1
         ) AS unit_cost,
@@ -4276,6 +4550,7 @@ exports.fetchItems = async (tenant_id, item_id = null, module_id) => {
         FROM stock_batches
         WHERE tenant_id = ?
           AND source_type = 'OPENING'
+          ${openingFinancialYearClause}
         GROUP BY item_id
       ) opening_stock
         ON opening_stock.item_id = i.id
@@ -4289,6 +4564,7 @@ exports.fetchItems = async (tenant_id, item_id = null, module_id) => {
           ON pim.id = pii.purchase_invoice_master_id
          AND pim.tenant_id = pii.tenant_id
         WHERE pii.tenant_id = ?
+          ${purchaseFinancialYearClause}
         GROUP BY pii.item_id
       ) purchase_totals
         ON purchase_totals.item_id = i.id
@@ -4302,6 +4578,7 @@ exports.fetchItems = async (tenant_id, item_id = null, module_id) => {
           ON im.id = ii.invoice_master_id
          AND im.tenant_id = ii.tenant_id
         WHERE ii.tenant_id = ?
+          ${salesFinancialYearClause}
           AND ii.item_id IS NOT NULL
         GROUP BY ii.item_id
       ) sales_totals

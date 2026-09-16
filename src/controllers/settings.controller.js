@@ -1,12 +1,20 @@
 const SettingsService = require('../services/settings.service');
 
+const getRequestFinancialYearId = (req) =>
+  req.body?.financial_year_id ||
+  req.query?.financial_year_id ||
+  req.headers?.['x-financial-year-id'];
+
 exports.createDocumentNumberSettings = async (req, res) => {
   try {
     const tenant_id = req.user.tenant_id;
     const user_id = req.user.userId;
 
     const settings = await SettingsService.createDocumentNumberSettings(
-      req.body,
+      {
+        ...req.body,
+        financial_year_id: getRequestFinancialYearId(req)
+      },
       tenant_id,
       user_id
     );
@@ -31,7 +39,8 @@ exports.fetchDocumentNumberSettings = async (req, res) => {
 
     const settings = await SettingsService.fetchDocumentNumberSettings(
       tenant_id,
-      document_type
+      document_type,
+      getRequestFinancialYearId(req)
     );
 
     return res.success(

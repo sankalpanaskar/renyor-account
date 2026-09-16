@@ -39,6 +39,46 @@ const parseConfigurationRow = (row) => {
   return row;
 };
 
+const normalizeFormValue = (value) => {
+  if (!Array.isArray(value)) {
+    return value;
+  }
+
+  const nonEmptyValues = value.filter(
+    (item) => item !== undefined && item !== null && String(item).trim() !== ''
+  );
+
+  return nonEmptyValues.length ? nonEmptyValues[nonEmptyValues.length - 1] : '';
+};
+
+const ensureFinancialYear = async (connection, tenant_id, financial_year_id) => {
+  const financialYearId = normalizeFormValue(financial_year_id);
+
+  if (financialYearId === undefined || financialYearId === null || financialYearId === '') {
+    throw new Error('financial_year_id is required');
+  }
+
+  const [rows] = await connection.query(
+    `SELECT id, is_closed
+     FROM financial_years
+     WHERE id = ?
+       AND tenant_id = ?
+       AND status = 1
+     LIMIT 1`,
+    [financialYearId, tenant_id]
+  );
+
+  if (!rows.length) {
+    throw new Error('Financial year not found');
+  }
+
+  if (Number(rows[0].is_closed) === 1) {
+    throw new Error('Financial year is closed');
+  }
+
+  return rows[0];
+};
+
 exports.createDocumentNumberSettings = async (data, tenant_id, user_id) => {
   const connection = await db.getConnection();
 
@@ -51,7 +91,8 @@ exports.createDocumentNumberSettings = async (data, tenant_id, user_id) => {
       prefix,
       current_number,
       suffix,
-      increment_by
+      increment_by,
+      financial_year_id
     } = data || {};
 
     if (!document_type) {
@@ -78,12 +119,20 @@ exports.createDocumentNumberSettings = async (data, tenant_id, user_id) => {
       throw new Error('increment_by is required');
     }
 
+    const financialYear = await ensureFinancialYear(
+      connection,
+      tenant_id,
+      financial_year_id
+    );
+
     const [existingRows] = await connection.query(
       `SELECT id
        FROM document_number_settings
-       WHERE tenant_id = ? AND document_type = ?
+       WHERE tenant_id = ?
+         AND financial_year_id = ?
+         AND document_type = ?
        LIMIT 1`,
-      [tenant_id, document_type]
+      [tenant_id, financialYear.id, document_type]
     );
 
     let recordId;
@@ -99,15 +148,15 @@ exports.createDocumentNumberSettings = async (data, tenant_id, user_id) => {
              suffix = ?,
              increment_by = ?,
              user_id = ?
-         WHERE id = ? AND tenant_id = ? AND document_type = ?`,
-        [type, prefix, current_number, suffix, increment_by, user_id, recordId, tenant_id, document_type]
+         WHERE id = ? AND tenant_id = ? AND financial_year_id = ? AND document_type = ?`,
+        [type, prefix, current_number, suffix, increment_by, user_id, recordId, tenant_id, financialYear.id, document_type]
       );
     } else {
       const [result] = await connection.query(
         `INSERT INTO document_number_settings
-          (document_type, \`type\`, prefix, current_number, suffix, increment_by, tenant_id, user_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        [document_type, type, prefix, current_number, suffix, increment_by, tenant_id, user_id]
+          (document_type, \`type\`, prefix, current_number, suffix, increment_by, tenant_id, financial_year_id, user_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [document_type, type, prefix, current_number, suffix, increment_by, tenant_id, financialYear.id, user_id]
       );
 
       recordId = result.insertId;
@@ -128,23 +177,27 @@ exports.createDocumentNumberSettings = async (data, tenant_id, user_id) => {
   }
 };
 
-exports.fetchDocumentNumberSettings = async (tenant_id, document_type = null) => {
-  if (document_type) {
-    const [rows] = await db.query(
-      `SELECT * FROM document_number_settings
-       WHERE tenant_id = ? AND document_type = ?
-       ORDER BY id DESC`,
-      [tenant_id, document_type]
-    );
+exports.fetchDocumentNumberSettings = async (tenant_id, document_type = null, financial_year_id = null) => {
+  const conditions = ['tenant_id = ?'];
+  const params = [tenant_id];
 
-    return rows;
+  if (document_type) {
+    conditions.push('document_type = ?');
+    params.push(document_type);
+  }
+
+  const financialYearId = normalizeFormValue(financial_year_id);
+
+  if (financialYearId !== undefined && financialYearId !== null && financialYearId !== '') {
+    conditions.push('financial_year_id = ?');
+    params.push(financialYearId);
   }
 
   const [rows] = await db.query(
     `SELECT * FROM document_number_settings
-     WHERE tenant_id = ?
+     WHERE ${conditions.join(' AND ')}
      ORDER BY id DESC`,
-    [tenant_id]
+    params
   );
 
   return rows;

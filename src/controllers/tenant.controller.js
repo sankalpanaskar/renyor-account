@@ -138,3 +138,72 @@ exports.getSubscriptionsByTenantId = async (req, res) => {
     );
   }
 };
+
+exports.getFinancialYearsByTenantId = async (req, res) => {
+  try {
+    const tenantId = req.user?.tenant_id;
+    const autoCreateCurrent = Number(req.user?.is_company_super_admin) === 1;
+
+    const financialYears = await TenantService.getFinancialYearsByTenantId(
+      tenantId,
+      autoCreateCurrent
+    );
+
+    return res.success(
+      200,
+      "Financial years fetched successfully",
+      financialYears
+    );
+  } catch (err) {
+    return res.error(
+      400,
+      err.message
+    );
+  }
+};
+
+exports.setDefaultFinancialYear = async (req, res) => {
+  try {
+    const tenantId = req.user?.tenant_id;
+    const financialYearId = req.body?.financial_year_id || req.body?.id;
+
+    const financialYear = await TenantService.setDefaultFinancialYear(
+      tenantId,
+      financialYearId
+    );
+
+    return res.success(
+      200,
+      "Default financial year updated successfully",
+      financialYear
+    );
+  } catch (err) {
+    return res.error(
+      400,
+      err.message
+    );
+  }
+};
+
+exports.closeFinancialYear = async (req, res) => {
+  try {
+    const tenantId = req.user?.tenant_id;
+    const financialYearId = req.body?.financial_year_id || req.body?.id;
+
+    const financialYear = await TenantService.closeFinancialYear(
+      tenantId,
+      financialYearId
+    );
+
+    return res.success(
+      200,
+      "Financial year closed successfully",
+      financialYear
+    );
+  } catch (err) {
+    return res.error(
+      400,
+      err.message
+    );
+  }
+};

@@ -2,6 +2,7 @@ const router = require('express').Router();
 const TenantController = require('../controllers/tenant.controller');
 const auth = require('../middleware/auth');
 const authSuperadmin = require('../middleware/authSuperAdmin');
+const authSuperAdminAndCompanySuperAdmin = require('../middleware/authSuperAdminAndCompanySuperAdmin');
 const createUpload = require('../middleware/upload');
 const upload = createUpload('../uploads/tenants/tmp');
 
@@ -39,6 +40,21 @@ router.get(
   '/fetch-subscriptions',
   auth,
   TenantController.getSubscriptionsByTenantId
+);
+router.get(
+  '/fetch-financial-years',
+  auth,
+  TenantController.getFinancialYearsByTenantId
+);
+router.post(
+  '/set-default-financial-year',
+  authSuperAdminAndCompanySuperAdmin,
+  TenantController.setDefaultFinancialYear
+);
+router.post(
+  '/close-financial-year',
+  authSuperAdminAndCompanySuperAdmin,
+  TenantController.closeFinancialYear
 );
 
 module.exports = router;

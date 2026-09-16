@@ -8,6 +8,120 @@ const publicRoot = path.resolve(__dirname, '..', '..', 'public');
 const buildTenantLogoPath = (tenantId, fileName) =>
   path.join('uploads', 'tenants', String(tenantId), fileName).replace(/\\/g, '/');
 
+const getCurrentFinancialYear = (date = new Date()) => {
+  const year = date.getFullYear();
+  const month = date.getMonth() + 1;
+  const startYear = month >= 4 ? year : year - 1;
+  const endYear = startYear + 1;
+
+  return {
+    year_name: `${startYear}-${endYear}`,
+    start_date: `${startYear}-04-01`,
+    end_date: `${endYear}-03-31`
+  };
+};
+
+const buildFinancialYear = (startYear) => ({
+  year_name: `${startYear}-${startYear + 1}`,
+  start_date: `${startYear}-04-01`,
+  end_date: `${startYear + 1}-03-31`
+});
+
+const getDateOnly = (value) => {
+  if (value instanceof Date) {
+    const year = value.getFullYear();
+    const month = String(value.getMonth() + 1).padStart(2, '0');
+    const day = String(value.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+  }
+
+  return String(value || '').slice(0, 10);
+};
+
+const getFinancialYearStartYear = (value) => {
+  if (value instanceof Date) {
+    return value.getFullYear();
+  }
+
+  return Number(String(value || '').slice(0, 4));
+};
+
+const carryForwardStockToFinancialYear = async (
+  connection,
+  tenantId,
+  fromFinancialYear,
+  toFinancialYear
+) => {
+  if (!fromFinancialYear?.id || !toFinancialYear?.id) {
+    return;
+  }
+
+  const [existingCarryRows] = await connection.query(
+    `SELECT id
+     FROM stock_batches
+     WHERE tenant_id = ?
+       AND financial_year_id = ?
+       AND source_type = 'OPENING'
+       AND source_id = ?
+     LIMIT 1`,
+    [tenantId, toFinancialYear.id, fromFinancialYear.id]
+  );
+
+  if (existingCarryRows.length) {
+    return;
+  }
+
+  const [remainingBatchRows] = await connection.query(
+    `SELECT
+        item_id,
+        remaining_quantity,
+        unit_cost
+     FROM stock_batches
+     WHERE tenant_id = ?
+       AND financial_year_id = ?
+       AND remaining_quantity > 0
+       AND status = 1
+     ORDER BY batch_date ASC, id ASC
+     FOR UPDATE`,
+    [tenantId, fromFinancialYear.id]
+  );
+
+  for (const batch of remainingBatchRows) {
+    const remainingQuantity = Number(batch.remaining_quantity || 0);
+    const unitCost = Number(batch.unit_cost || 0);
+
+    if (remainingQuantity <= 0) {
+      continue;
+    }
+
+    await connection.query(
+      `INSERT INTO stock_batches (
+        item_id,
+        source_type,
+        source_id,
+        quantity,
+        remaining_quantity,
+        unit_cost,
+        total_cost,
+        batch_date,
+        tenant_id,
+        financial_year_id
+      ) VALUES (?, 'OPENING', ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        batch.item_id,
+        fromFinancialYear.id,
+        remainingQuantity,
+        remainingQuantity,
+        unitCost,
+        remainingQuantity * unitCost,
+        toFinancialYear.start_date,
+        tenantId,
+        toFinancialYear.id
+      ]
+    );
+  }
+};
+
 const deleteFileIfExists = async (filePath) => {
   if (!filePath) {
     return;
@@ -75,6 +189,29 @@ exports.create = async (data, logoFile = null) => {
     );
    
     tenantId = tenantResult.insertId;
+
+    const financialYear = getCurrentFinancialYear();
+
+    await connection.query(
+      `INSERT INTO financial_years (
+        tenant_id,
+        year_name,
+        start_date,
+        end_date,
+        is_default,
+        is_closed,
+        status
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [
+        tenantId,
+        financialYear.year_name,
+        financialYear.start_date,
+        financialYear.end_date,
+        1,
+        0,
+        1
+      ]
+    );
 
     const [packageRows] = await connection.query(
       `SELECT package_period, final_price
@@ -399,6 +536,269 @@ exports.getSubscriptionsByTenantId = async (tenant_id) => {
   );
 
   return rows;
+};
+
+const ensureCurrentFinancialYear = async (tenant_id) => {
+  const connection = await db.getConnection();
+  const today = getDateOnly(new Date());
+
+  try {
+    await connection.beginTransaction();
+
+    let [latestRows] = await connection.query(
+      `SELECT id, year_name, start_date, end_date
+       FROM financial_years
+       WHERE tenant_id = ?
+         AND status = 1
+       ORDER BY start_date DESC, id DESC
+       LIMIT 1
+       FOR UPDATE`,
+      [tenant_id]
+    );
+
+    let latestFinancialYear = latestRows[0] || null;
+    let createdFinancialYear = null;
+    let safetyCounter = 0;
+
+    while (
+      (!latestFinancialYear || getDateOnly(latestFinancialYear.end_date) < today) &&
+      safetyCounter < 20
+    ) {
+      const previousFinancialYear = latestFinancialYear;
+      const nextFinancialYear = latestFinancialYear
+        ? buildFinancialYear(getFinancialYearStartYear(latestFinancialYear.start_date) + 1)
+        : getCurrentFinancialYear();
+
+      const [duplicateRows] = await connection.query(
+        `SELECT id, year_name, start_date, end_date
+         FROM financial_years
+         WHERE tenant_id = ?
+           AND year_name = ?
+         LIMIT 1
+         FOR UPDATE`,
+        [tenant_id, nextFinancialYear.year_name]
+      );
+
+      if (duplicateRows.length) {
+        latestFinancialYear = duplicateRows[0];
+        await carryForwardStockToFinancialYear(
+          connection,
+          tenant_id,
+          previousFinancialYear,
+          latestFinancialYear
+        );
+        safetyCounter += 1;
+        continue;
+      }
+
+      await connection.query(
+        `UPDATE financial_years
+         SET is_default = 0
+         WHERE tenant_id = ?`,
+        [tenant_id]
+      );
+
+      const [result] = await connection.query(
+        `INSERT INTO financial_years (
+          tenant_id,
+          year_name,
+          start_date,
+          end_date,
+          is_default,
+          is_closed,
+          status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [
+          tenant_id,
+          nextFinancialYear.year_name,
+          nextFinancialYear.start_date,
+          nextFinancialYear.end_date,
+          1,
+          0,
+          1
+        ]
+      );
+
+      latestFinancialYear = {
+        id: result.insertId,
+        ...nextFinancialYear
+      };
+
+      await carryForwardStockToFinancialYear(
+        connection,
+        tenant_id,
+        previousFinancialYear,
+        latestFinancialYear
+      );
+
+      createdFinancialYear = latestFinancialYear;
+      safetyCounter += 1;
+    }
+
+    if (latestFinancialYear) {
+      const [previousRows] = await connection.query(
+        `SELECT id, year_name, start_date, end_date
+         FROM financial_years
+         WHERE tenant_id = ?
+           AND status = 1
+           AND start_date < ?
+         ORDER BY start_date DESC, id DESC
+         LIMIT 1
+         FOR UPDATE`,
+        [tenant_id, latestFinancialYear.start_date]
+      );
+
+      if (
+        previousRows.length &&
+        getDateOnly(previousRows[0].end_date) < today
+      ) {
+        await carryForwardStockToFinancialYear(
+          connection,
+          tenant_id,
+          previousRows[0],
+          latestFinancialYear
+        );
+      }
+    }
+
+    await connection.commit();
+
+    return createdFinancialYear;
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+};
+
+exports.getFinancialYearsByTenantId = async (tenant_id, autoCreateCurrent = false) => {
+  if (!tenant_id) {
+    throw new Error("tenant_id is required");
+  }
+
+  if (autoCreateCurrent) {
+    await ensureCurrentFinancialYear(tenant_id);
+  }
+
+  const [rows] = await db.query(
+    `SELECT
+        id,
+        tenant_id,
+        year_name,
+        start_date,
+        end_date,
+        is_default,
+        is_closed,
+        status,
+        created_at,
+        updated_at
+     FROM financial_years
+     WHERE tenant_id = ?
+       AND status = 1
+     ORDER BY start_date DESC, id DESC`,
+    [tenant_id]
+  );
+
+  return rows;
+};
+
+exports.setDefaultFinancialYear = async (tenant_id, financial_year_id) => {
+  if (!tenant_id) {
+    throw new Error("tenant_id is required");
+  }
+
+  if (!financial_year_id) {
+    throw new Error("financial_year_id is required");
+  }
+
+  const connection = await db.getConnection();
+
+  try {
+    await connection.beginTransaction();
+
+    const [financialYearRows] = await connection.query(
+      `SELECT id
+       FROM financial_years
+       WHERE id = ?
+         AND tenant_id = ?
+         AND status = 1
+       LIMIT 1
+       FOR UPDATE`,
+      [financial_year_id, tenant_id]
+    );
+
+    if (!financialYearRows.length) {
+      throw new Error("Financial year not found");
+    }
+
+    await connection.query(
+      `UPDATE financial_years
+       SET is_default = 0
+       WHERE tenant_id = ?`,
+      [tenant_id]
+    );
+
+    await connection.query(
+      `UPDATE financial_years
+       SET is_default = 1
+       WHERE id = ?
+         AND tenant_id = ?`,
+      [financial_year_id, tenant_id]
+    );
+
+    const [rows] = await connection.query(
+      `SELECT *
+       FROM financial_years
+       WHERE id = ?
+         AND tenant_id = ?
+       LIMIT 1`,
+      [financial_year_id, tenant_id]
+    );
+
+    await connection.commit();
+
+    return rows[0];
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+};
+
+exports.closeFinancialYear = async (tenant_id, financial_year_id) => {
+  if (!tenant_id) {
+    throw new Error("tenant_id is required");
+  }
+
+  if (!financial_year_id) {
+    throw new Error("financial_year_id is required");
+  }
+
+  const [result] = await db.query(
+    `UPDATE financial_years
+     SET is_closed = 1
+     WHERE id = ?
+       AND tenant_id = ?
+       AND status = 1`,
+    [financial_year_id, tenant_id]
+  );
+
+  if (result.affectedRows === 0) {
+    throw new Error("Financial year not found");
+  }
+
+  const [rows] = await db.query(
+    `SELECT *
+     FROM financial_years
+     WHERE id = ?
+       AND tenant_id = ?
+     LIMIT 1`,
+    [financial_year_id, tenant_id]
+  );
+
+  return rows[0];
 };
 
 
