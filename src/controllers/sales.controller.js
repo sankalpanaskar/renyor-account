@@ -1,11 +1,18 @@
 const sales = require('../services/sales.service');
 const SettingsService = require('../services/settings.service');
 
-const getRequestFinancialYearId = (req) =>
-  req.body?.financial_year_id ||
-  req.query?.financial_year_id ||
-  req.headers?.['x-financial-year-id'] ||
-  req.financial_year_id;
+const getRequestFinancialYearId = (req) => {
+  const financialYearId =
+    req.body?.financial_year_id ||
+    req.query?.financial_year_id ||
+    req.headers?.['x-financial-year-id'];
+
+  if (!financialYearId) {
+    throw new Error('financial_year_id is required');
+  }
+
+  return financialYearId;
+};
 
 const buildCustomerUploadPath = (tenant_id, file) => {
   if (!file?.filename) {
