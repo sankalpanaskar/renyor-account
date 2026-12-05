@@ -300,9 +300,8 @@ exports.fetchItems = async (req, res) => {
   try {
     const tenant_id = req.user.tenant_id;
     const { module_id, id } = req.query;
-    const financial_year_id = getRequestFinancialYearId(req);
 
-    const items = await sales.fetchItems(tenant_id, id, module_id, financial_year_id);
+    const items = await sales.fetchItems(tenant_id, id, module_id);
     return res.success(200, "Items fetched successfully", items);
   } catch (err) {
     return res.error(500, err.message || "Failed to fetch items");
