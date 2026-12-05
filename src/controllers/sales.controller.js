@@ -4,7 +4,8 @@ const SettingsService = require('../services/settings.service');
 const getRequestFinancialYearId = (req) =>
   req.body?.financial_year_id ||
   req.query?.financial_year_id ||
-  req.headers?.['x-financial-year-id'];
+  req.headers?.['x-financial-year-id'] ||
+  req.financial_year_id;
 
 const buildCustomerUploadPath = (tenant_id, file) => {
   if (!file?.filename) {
