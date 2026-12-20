@@ -4807,6 +4807,100 @@ exports.fetchPaymentTerms = async (tenant_id) => {
 
 
 
+exports.createBankAccount = async (data, tenant_id, user_id) => {
+  const connection = await db.getConnection();
+
+  try {
+    await connection.beginTransaction();
+
+    const {
+      account_type = 'Bank',
+      opening_balance = 0,
+      account_name,
+      account_number,
+      bank_name,
+      ifsc,
+      description,
+      is_primary = false,
+      financial_year_id
+    } = data || {};
+    const isPrimary = [true, 1, '1', 'true'].includes(
+      typeof is_primary === 'string' ? is_primary.toLowerCase() : is_primary
+    );
+
+    if (!account_name || !String(account_name).trim()) {
+      throw new Error('account_name is required');
+    }
+
+    const normalizedOpeningBalance = Number(opening_balance || 0);
+    if (!Number.isFinite(normalizedOpeningBalance)) {
+      throw new Error('opening_balance must be a valid number');
+    }
+
+    const financialYear = await ensureFinancialYear(
+      connection,
+      tenant_id,
+      getSelectedFinancialYearId({ financial_year_id })
+    );
+
+    if (isPrimary) {
+      await connection.query(
+        `UPDATE bank_accounts
+         SET is_primary = 0
+         WHERE tenant_id = ?
+           AND financial_year_id = ?`,
+        [tenant_id, financialYear.id]
+      );
+    }
+
+    const [result] = await connection.query(
+      `INSERT INTO bank_accounts (
+        account_type,
+        account_name,
+        account_number,
+        bank_name,
+        ifsc,
+        opening_balance,
+        description,
+        is_primary,
+        tenant_id,
+        financial_year_id,
+        user_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        account_type,
+        String(account_name).trim(),
+        account_number || null,
+        bank_name || null,
+        ifsc || null,
+        normalizedOpeningBalance,
+        description || null,
+        isPrimary ? 1 : 0,
+        tenant_id,
+        financialYear.id,
+        user_id
+      ]
+    );
+
+    const [rows] = await connection.query(
+      `SELECT *
+       FROM bank_accounts
+       WHERE id = ?
+         AND tenant_id = ?
+         AND financial_year_id = ?`,
+      [result.insertId, tenant_id, financialYear.id]
+    );
+
+    await connection.commit();
+    return rows[0];
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+};
+
 exports.createchartofaccounts = async (data, tenant_id, user_id) => {
   const connection = await db.getConnection();
 

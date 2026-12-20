@@ -508,6 +508,28 @@ exports.createchartofaccounts = async (req, res) => {
     }
   }
 };
+
+exports.createBankAccount = async (req, res) => {
+  try {
+    const bankAccount = await sales.createBankAccount(
+      {
+        ...req.body,
+        financial_year_id: getRequestFinancialYearId(req)
+      },
+      req.user.tenant_id,
+      req.user.userId
+    );
+
+    return res.success(
+      200,
+      'Bank account created successfully',
+      bankAccount
+    );
+  } catch (err) {
+    return res.error(400, err.message);
+  }
+};
+
 exports.createAccountsheadtype = async (req, res) => {
   try {
     
