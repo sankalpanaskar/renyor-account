@@ -4824,11 +4824,16 @@ exports.createBankAccount = async (data, tenant_id, user_id) => {
       is_primary = false,
       financial_year_id
     } = data || {};
+    const normalizedAccountType = String(account_type || 'Bank').trim();
+    const isCashAccount = normalizedAccountType.toLowerCase() === 'cash';
+    const normalizedAccountName = isCashAccount
+      ? 'Cash'
+      : String(account_name || '').trim();
     const isPrimary = [true, 1, '1', 'true'].includes(
       typeof is_primary === 'string' ? is_primary.toLowerCase() : is_primary
     );
 
-    if (!account_name || !String(account_name).trim()) {
+    if (!isCashAccount && !normalizedAccountName) {
       throw new Error('account_name is required');
     }
 
@@ -4868,13 +4873,13 @@ exports.createBankAccount = async (data, tenant_id, user_id) => {
         user_id
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
-        account_type,
-        String(account_name).trim(),
-        account_number || null,
-        bank_name || null,
-        ifsc || null,
+        normalizedAccountType,
+        normalizedAccountName,
+        isCashAccount ? null : account_number || null,
+        isCashAccount ? null : bank_name || null,
+        isCashAccount ? null : ifsc || null,
         normalizedOpeningBalance,
-        description || null,
+        isCashAccount ? null : description || null,
         isPrimary ? 1 : 0,
         tenant_id,
         financialYear.id,
