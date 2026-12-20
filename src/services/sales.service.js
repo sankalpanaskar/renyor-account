@@ -4928,12 +4928,25 @@ exports.fetchBankCashAccounts = async (tenant_id, financial_year_id) => {
   }
 
   const [rows] = await db.query(
-    `SELECT *
-     FROM bank_accounts
-     WHERE tenant_id = ?
-       AND financial_year_id = ?
-       AND status = 1
-     ORDER BY is_primary DESC, account_type ASC, account_name ASC, id DESC`,
+    `SELECT
+       ba.*,
+       u.id AS created_by_user_id,
+       u.name AS created_by_user_name,
+       u.email AS created_by_user_email,
+       u.phone AS created_by_user_phone,
+       r.id AS created_by_role_id,
+       r.role_name AS created_by_role_name
+     FROM bank_accounts ba
+     LEFT JOIN users u
+       ON u.id = ba.user_id
+      AND u.tenant_id = ba.tenant_id
+     LEFT JOIN roles r
+       ON r.id = u.role_id
+      AND r.tenant_id = ba.tenant_id
+     WHERE ba.tenant_id = ?
+       AND ba.financial_year_id = ?
+       AND ba.status = 1
+     ORDER BY ba.is_primary DESC, ba.account_type ASC, ba.account_name ASC, ba.id DESC`,
     [tenant_id, selectedFinancialYearId]
   );
 
