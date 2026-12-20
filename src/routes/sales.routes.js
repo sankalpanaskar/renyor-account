@@ -92,6 +92,7 @@ router.get('/fetch-items', auth, salesController.fetchItems);
 router.get('/fetch-chartofaccounts-head-type', auth, salesController.getchartofaccountsHeadType);
 router.post('/create-chartofaccounts', auth, formDataUpload.none(),salesController.createchartofaccounts);
 router.post('/create-bank-cash-accounts', auth, formDataUpload.none(), salesController.createBankAccount);
+router.get('/fetch-bank-cash-accounts', auth, salesController.fetchBankCashAccounts);
 router.post('/create-accounts-head-type', authSuperadmin, formDataUpload.none(),salesController.createAccountsheadtype);
 
 

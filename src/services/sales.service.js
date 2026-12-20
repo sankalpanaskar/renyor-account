@@ -4906,6 +4906,40 @@ exports.createBankAccount = async (data, tenant_id, user_id) => {
   }
 };
 
+exports.fetchBankCashAccounts = async (tenant_id, financial_year_id) => {
+  const selectedFinancialYearId = getSelectedFinancialYearId({ financial_year_id });
+
+  if (isEmptyValue(selectedFinancialYearId)) {
+    throw new Error('financial_year_id is required');
+  }
+
+  const [financialYearRows] = await db.query(
+    `SELECT id
+     FROM financial_years
+     WHERE id = ?
+       AND tenant_id = ?
+       AND status = 1
+     LIMIT 1`,
+    [selectedFinancialYearId, tenant_id]
+  );
+
+  if (!financialYearRows.length) {
+    throw new Error('Financial year not found');
+  }
+
+  const [rows] = await db.query(
+    `SELECT *
+     FROM bank_accounts
+     WHERE tenant_id = ?
+       AND financial_year_id = ?
+       AND status = 1
+     ORDER BY is_primary DESC, account_type ASC, account_name ASC, id DESC`,
+    [tenant_id, selectedFinancialYearId]
+  );
+
+  return rows;
+};
+
 exports.createchartofaccounts = async (data, tenant_id, user_id) => {
   const connection = await db.getConnection();
 

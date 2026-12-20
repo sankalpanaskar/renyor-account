@@ -530,6 +530,23 @@ exports.createBankAccount = async (req, res) => {
   }
 };
 
+exports.fetchBankCashAccounts = async (req, res) => {
+  try {
+    const bankAccounts = await sales.fetchBankCashAccounts(
+      req.user.tenant_id,
+      getRequestFinancialYearId(req)
+    );
+
+    return res.success(
+      200,
+      'Bank and cash accounts fetched successfully',
+      bankAccounts
+    );
+  } catch (err) {
+    return res.error(400, err.message);
+  }
+};
+
 exports.createAccountsheadtype = async (req, res) => {
   try {
     
