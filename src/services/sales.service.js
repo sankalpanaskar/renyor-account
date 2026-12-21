@@ -4822,8 +4822,10 @@ exports.createBankAccount = async (data, tenant_id, user_id) => {
       ifsc,
       description,
       is_primary = false,
-      financial_year_id
+      financial_year_id,
+      user_id: requestedMaintainUserId
     } = data || {};
+    const maintainUserId = requestedMaintainUserId || user_id;
     const normalizedAccountType = String(account_type || 'Bank').trim();
     const isCashAccount = normalizedAccountType.toLowerCase() === 'cash';
     const normalizedAccountName = isCashAccount
@@ -4848,6 +4850,20 @@ exports.createBankAccount = async (data, tenant_id, user_id) => {
       getSelectedFinancialYearId({ financial_year_id })
     );
 
+    const [maintainUserRows] = await connection.query(
+      `SELECT id
+       FROM users
+       WHERE id = ?
+         AND tenant_id = ?
+         AND status = 1
+       LIMIT 1`,
+      [maintainUserId, tenant_id]
+    );
+
+    if (!maintainUserRows.length) {
+      throw new Error('Maintain user not found for this company');
+    }
+
     if (isPrimary) {
       await connection.query(
         `UPDATE bank_accounts
@@ -4870,8 +4886,9 @@ exports.createBankAccount = async (data, tenant_id, user_id) => {
         is_primary,
         tenant_id,
         financial_year_id,
-        user_id
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        user_id,
+        maintain_user_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         normalizedAccountType,
         normalizedAccountName,
@@ -4883,7 +4900,8 @@ exports.createBankAccount = async (data, tenant_id, user_id) => {
         isPrimary ? 1 : 0,
         tenant_id,
         financialYear.id,
-        user_id
+        user_id,
+        maintainUserId
       ]
     );
 
@@ -4935,7 +4953,13 @@ exports.fetchBankCashAccounts = async (tenant_id, financial_year_id) => {
        u.email AS created_by_user_email,
        u.phone AS created_by_user_phone,
        r.id AS created_by_role_id,
-       r.role_name AS created_by_role_name
+       r.role_name AS created_by_role_name,
+       ba.maintain_user_id,
+       mu.name AS maintain_user_name,
+       mu.email AS maintain_user_email,
+       mu.phone AS maintain_user_phone,
+       mr.id AS maintain_user_role_id,
+       mr.role_name AS maintain_user_role_name
      FROM bank_accounts ba
      LEFT JOIN users u
        ON u.id = ba.user_id
@@ -4943,6 +4967,12 @@ exports.fetchBankCashAccounts = async (tenant_id, financial_year_id) => {
      LEFT JOIN roles r
        ON r.id = u.role_id
       AND r.tenant_id = ba.tenant_id
+     LEFT JOIN users mu
+       ON mu.id = ba.maintain_user_id
+      AND mu.tenant_id = ba.tenant_id
+     LEFT JOIN roles mr
+       ON mr.id = mu.role_id
+      AND mr.tenant_id = ba.tenant_id
      WHERE ba.tenant_id = ?
        AND ba.financial_year_id = ?
        AND ba.status = 1
